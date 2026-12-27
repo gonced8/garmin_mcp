@@ -88,7 +88,9 @@ IDEMPOTENT_TOOLS = frozenset(
 
 # These tools operate entirely locally; all others cross Garmin's API boundary
 # (including tools that also write a local download file).
-LOCAL_ONLY_TOOLS = frozenset({"set_fit_download_dir", "preview_cycling_workout"})
+LOCAL_ONLY_TOOLS = frozenset(
+    {"set_fit_download_dir", "preview_cycling_workout", "get_server_version"}
+)
 
 
 # The explicit read-only set is kept as a complement rather than inferred at
@@ -97,6 +99,8 @@ LOCAL_ONLY_TOOLS = frozenset({"set_fit_download_dir", "preview_cycling_workout"}
 READ_ONLY_TOOLS = frozenset(
     {
         "validate_workout_structure",
+        "get_server_version",
+        "get_workout_types",
         "count_activities",
         "preview_cycling_workout",
         "get_acclimation",

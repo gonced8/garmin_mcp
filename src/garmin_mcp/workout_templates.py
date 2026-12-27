@@ -6,6 +6,8 @@ read and use as templates for creating custom workouts via upload_workout.
 """
 import json
 
+from garmin_mcp import swim_enums
+
 # =============================================================================
 # WORKOUT TEMPLATES
 # =============================================================================
@@ -324,12 +326,19 @@ WORKOUT_STRUCTURE_REFERENCE["swimming_fields"] = {
     "poolLengthUnit": {"unitId": 1, "unitKey": "meter", "factor": 100},
     "distance": "endCondition ID 3 / distance; endConditionValue in meters; preferredEndConditionUnit uses the meter object above.",
     "lap_rest": {"endCondition": {"conditionTypeId": 1, "conditionTypeKey": "lap.button"}, "endConditionValue": None},
-    "strokeType": {"0": None, "2": "backstroke", "3": "breaststroke", "5": "fly", "6": "free"},
-    "stroke_shape": "{strokeTypeId, strokeTypeKey, displayOrder}; displayOrder equals ID; omitted means choice (0).",
-    "equipmentType": {"0": "none", "1": "fins", "2": "kickboard", "3": "paddles", "4": "pull_buoy", "5": "snorkel"},
-    "equipment_shape": "{equipmentTypeId, displayOrder}, optional equipmentTypeKey; omitted means none (0).",
-    "css": "create_swim_workout accepts absolute seconds/100 m; 120 becomes pace.zone ID 6 at 0.833333 m/s.",
-    "estimates": "Garmin estimated_distance_meters may include rest assumptions; total_distance_m sums distance steps only."
+    **swim_enums.reference(),
+    "css": ("create_swim_workout css_seconds_per_100m is an absolute pace: 120 becomes pace.zone ID 6 at 0.833333 m/s "
+            "on distance steps that have no target of their own. A step's own targetType is never overwritten."),
+    "step_shorthands": {
+        "pace_seconds_per_100m": "Absolute pace, number or [fast, slow] range; becomes pace.zone speeds.",
+        "css_percent": "Percent of CSS speed, number or range: 70 at CSS 120 s = 120/0.70 = 171 s/100 m. Needs css_seconds_per_100m.",
+        "apply_css": "false keeps a distance step without the CSS default.",
+        "stroke": "Name or ID instead of a strokeType block (free, back, breast, fly, drill, any).",
+        "equipment": "Name or ID instead of an equipmentType block (fins, kickboard, paddles, pull_buoy, snorkel).",
+    },
+    "pace_zone_values": "targetValueOne is the slower speed, targetValueTwo the faster, both in m/s.",
+    "estimates": ("Garmin estimated_distance_meters has matched distance + 1 m per second of rest on stored pool workouts; "
+                  "total_distance_m sums distance steps only."),
 }
 
 

@@ -13,6 +13,7 @@ CORE_TOOLS = frozenset(
     {
         "get_full_name",
         "get_heart_rate_zones",
+        "get_server_version",
         "get_unit_system",
         "get_user_profile",
         "get_userprofile_settings",
@@ -174,6 +175,7 @@ WORKOUTS_TOOLS = CORE_TOOLS | frozenset(
         "create_strength_workout",
         "create_swim_workout",
         "validate_workout_structure",
+        "get_workout_types",
         "create_walk_run_workout",
         "create_z2_walk_workout",
         "schedule_week",

@@ -7,6 +7,7 @@ import re
 import sys
 import datetime
 from garmin_mcp.workout_analysis import analyze_workout
+from garmin_mcp.swim_enums import ENUM_FIELDS, EQUIPMENT_TYPES, STROKE_TYPES, check_enum_block
 from typing import Any, Dict, List, Optional, Union
 
 _DATE_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
@@ -324,12 +325,16 @@ def _fix_repeat_group_step(step: dict) -> None:
         _fix_repeat_group_step(nested)
 
 
-def _validate_enum_blocks(step: dict, path: str) -> None:
-    """Reject unknown properties in controlled enum blocks, not entire Garmin DTOs."""
+def _validate_enum_blocks(step: dict, path: str, warnings: Optional[list] = None) -> None:
+    """Reject unknown properties in controlled enum blocks, not entire Garmin DTOs.
+
+    strokeType/equipmentType use the shared map in swim_enums: a contradicting
+    key raises, a missing key is filled in, an unknown ID adds a warning.
+    """
     mappings = {
         "stepType": ("stepTypeId", "stepTypeKey", {1: "warmup", 2: "cooldown", 3: "interval", 4: "recovery", 5: "rest", 6: "repeat"}),
-        "strokeType": ("strokeTypeId", "strokeTypeKey", {0: None, 2: "backstroke", 3: "breaststroke", 5: "fly", 6: "free"}),
-        "equipmentType": ("equipmentTypeId", "equipmentTypeKey", {1: "fins", 4: "pull_buoy"}),
+        "strokeType": ("strokeTypeId", "strokeTypeKey", STROKE_TYPES),
+        "equipmentType": ("equipmentTypeId", "equipmentTypeKey", EQUIPMENT_TYPES),
         "endCondition": ("conditionTypeId", "conditionTypeKey", END_CONDITION_TYPE_KEYS),
     }
     for field in ("targetType", "secondaryTargetType", *mappings):
@@ -350,6 +355,13 @@ def _validate_enum_blocks(step: dict, path: str) -> None:
                 ident = int(ident)
             if field == "endCondition":
                 mapping = {}  # Existing validator provides canonical error messages.
+            if field in ENUM_FIELDS:
+                for found in check_enum_block(field, value, path):
+                    if found["severity"] == "error":
+                        raise ValueError(f"{found['path']}: {found['message']}")
+                    if warnings is not None:
+                        warnings.append(f"{found['path']}: {found['message']}")
+                mapping = {}  # check_enum_block has handled the id/key pair.
             if key_field in value and ident in mapping and key != mapping[ident]:
                 raise ValueError(f"{path}.{field} mismatch: {ident!r} requires {mapping[ident]!r}, got {key!r}")
             reverse = {v: k for k, v in mapping.items()}
@@ -360,14 +372,18 @@ def _validate_enum_blocks(step: dict, path: str) -> None:
             raise ValueError(f"{path}.{field}: unknown properties {sorted(unknown)}")
 
 
-def _normalize_workout_steps(workout_data: dict) -> None:
-    """Repair recoverable step-shape mistakes before validation and upload."""
+def _normalize_workout_steps(workout_data: dict, warnings: Optional[list] = None) -> None:
+    """Repair recoverable step-shape mistakes before validation and upload.
+
+    Non-fatal findings (such as an unmapped stroke ID) are appended to
+    warnings when a list is given.
+    """
     steps = list(_iter_workout_steps(workout_data))
 
     # Preflight the complete workout so a later conflict cannot leave an
     # earlier step partially repaired.
     for step, path in steps:
-        _validate_enum_blocks(step, path)
+        _validate_enum_blocks(step, path, warnings)
         _validate_nested_target_fields(step, path)
     for step, _ in steps:
         _move_nested_target_fields(step)
@@ -1178,20 +1194,43 @@ def register_tools(app):
             return f"Error retrieving workout: {str(e)}"
 
     @app.tool()
-    async def validate_workout_structure(workout_id: int, expected_distance_m: Optional[float] = None) -> str:
+    async def validate_workout_structure(workout_id: int, expected_distance_m: Optional[float] = None,
+                                         allow_trailing_rest: bool = False) -> str:
         """Lint a stored workout without modifying it. Returns JSON issues and step totals.
 
-        expected_distance_m optionally checks the intended distance. Duration is
-        unknown for open steps or distance steps without a pace target. Garmin's
-        estimated_distance_meters is an independent estimate, not a step sum.
+        expected_distance_m optionally checks the intended distance; a mismatch
+        is an error. allow_trailing_rest marks an intentional final rest as
+        "info" instead of a warning. Stroke and equipment IDs are checked
+        against the same map the upload validator uses.
+
+        Duration is unknown for open steps or distance steps without a pace
+        target. Garmin's estimated_distance_meters is not a step sum: on pool
+        workouts it has matched distance plus 1 m per second of rest, reported
+        as garmin_estimate_matches_distance_plus_rest.
         """
         try:
             workout = garmin_client.get_workout_by_id(workout_id)
             if not workout:
                 return json.dumps({"valid": False, "error": "Workout not found"})
-            return json.dumps(analyze_workout(workout, expected_distance_m), indent=2)
+            return json.dumps(analyze_workout(workout, expected_distance_m, allow_trailing_rest), indent=2)
         except Exception as e:
             return json.dumps({"valid": False, "error": str(e)})
+
+    @app.tool()
+    async def get_workout_types() -> str:
+        """List Garmin's workout dictionaries: step, end condition, target,
+        sport, stroke and equipment types with their IDs and keys.
+
+        This is Garmin's own list (GET /workout-service/workout/types), the
+        source to check an ID against before using it in a workout.
+        """
+        try:
+            types = garmin_client.get_workout_types()
+            if not types:
+                return "No workout types returned."
+            return json.dumps(types, indent=2)
+        except Exception as e:
+            return f"Error retrieving workout types: {str(e)}"
 
     @app.tool()
     async def download_workout(workout_id: int) -> str:
@@ -1350,7 +1389,8 @@ def register_tools(app):
             workout_data: Dictionary containing workout structure (name, sport type, segments, etc.)
         """
         try:
-            _normalize_workout_steps(workout_data)
+            warnings: list = []
+            _normalize_workout_steps(workout_data, warnings)
             _validate_end_condition_steps(workout_data)
             _validate_target_type_steps(workout_data)
 
@@ -1363,7 +1403,8 @@ def register_tools(app):
                     "status": "success",
                     "workout_id": result.get('workoutId'),
                     "name": result.get('workoutName'),
-                    "message": "Workout uploaded successfully"
+                    "message": "Workout uploaded successfully",
+                    "warnings": warnings or None,
                 }
                 # Remove None values
                 curated = {k: v for k, v in curated.items() if v is not None}
@@ -1414,7 +1455,8 @@ def register_tools(app):
         results = []
         for workout_data in workouts:
             try:
-                _normalize_workout_steps(workout_data)
+                warnings: list = []
+                _normalize_workout_steps(workout_data, warnings)
                 _validate_end_condition_steps(workout_data)
                 _validate_target_type_steps(workout_data)
                 result = garmin_client.upload_workout(workout_data)
@@ -1423,7 +1465,8 @@ def register_tools(app):
                         "status": "success",
                         "workout_id": result.get('workoutId'),
                         "name": result.get('workoutName'),
-                        "message": "Workout uploaded successfully"
+                        "message": "Workout uploaded successfully",
+                        "warnings": warnings or None,
                     }
                     results.append({k: v for k, v in entry.items() if v is not None})
                 else:
