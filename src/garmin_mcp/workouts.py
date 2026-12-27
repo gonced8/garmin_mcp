@@ -1,6 +1,7 @@
 """
 Workout-related functions for Garmin Connect MCP Server
 """
+import asyncio
 import json
 import math
 import re
@@ -1600,7 +1601,8 @@ def register_tools(app):
         }, indent=2)
 
     @app.tool()
-    async def get_scheduled_workouts(start_date: str, end_date: str, page_days: int = 31) -> str:
+    async def get_scheduled_workouts(start_date: str, end_date: str, page_days: int = 31,
+                                     expect_scheduled_workout_ids: Optional[List[int]] = None) -> str:
         """Get scheduled workouts between two dates with curated summary list
 
         Returns workouts that have been scheduled on the Garmin Connect calendar,
@@ -1609,10 +1611,18 @@ def register_tools(app):
         until null, including when a page is empty. activity_id is exposed only
         when Garmin provides associatedActivityId; completion alone is not proof.
 
+        The listing is eventually consistent: an entry scheduled a few seconds
+        ago can be missing (observed right after schedule_workout). The
+        scheduled_workout_id a schedule tool returns is the proof of the write.
+        To confirm, pass those IDs as expect_scheduled_workout_ids: the page is
+        re-read up to 3 times over about 6 s until they appear, and any still
+        missing are listed in missing_scheduled_workout_ids.
+
         Args:
             start_date: Start date in YYYY-MM-DD format
             end_date: End date in YYYY-MM-DD format
             page_days: Maximum days per request, default 31
+            expect_scheduled_workout_ids: Optional IDs that should be on this page
         """
         try:
             _validate_date(start_date, "start_date")
@@ -1630,15 +1640,24 @@ def register_tools(app):
             query = {
                 "query": f'query{{workoutScheduleSummariesScalar(startDate:"{start_date}", endDate:"{end_date}")}}'
             }
-            result = garmin_client.query_garmin_graphql(query)
-
-            error = _graphql_error_text(result)
-            data = result.get("data") if isinstance(result, dict) else None
-            scheduled = (data or {}).get("workoutScheduleSummariesScalar") or []
+            expected = {int(x) for x in (expect_scheduled_workout_ids or [])}
+            attempts = 0
+            while True:
+                result = garmin_client.query_garmin_graphql(query)
+                attempts += 1
+                error = _graphql_error_text(result)
+                data = result.get("data") if isinstance(result, dict) else None
+                scheduled = (data or {}).get("workoutScheduleSummariesScalar") or []
+                missing = expected - {
+                    s.get("scheduledWorkoutId") for s in scheduled if isinstance(s, dict)
+                }
+                if not missing or error or attempts >= 3:
+                    break
+                await asyncio.sleep(2 * attempts)
 
             if error and not scheduled:
                 return f"Error retrieving scheduled workouts: {error}"
-            if not scheduled and next_start is None:
+            if not scheduled and next_start is None and not expected:
                 return f"No workouts scheduled between {start_date} and {end_date}."
 
             # Curate the scheduled workout list
@@ -1651,6 +1670,9 @@ def register_tools(app):
             }
             if error:
                 curated["warning"] = f"The list may be incomplete. {error}"
+            if expected:
+                curated["attempts"] = attempts
+                curated["missing_scheduled_workout_ids"] = sorted(missing)
 
             return json.dumps(curated, indent=2)
         except Exception as e:
@@ -1720,6 +1742,8 @@ def register_tools(app):
         to your Garmin Connect calendar on the specified date.
         When Garmin includes a calendar-entry ID in the POST response,
         it is returned as scheduled_workout_id (distinct from workout_id).
+        get_scheduled_workouts can omit a new entry for a few seconds; pass this
+        scheduled_workout_id as its expect_scheduled_workout_ids to confirm.
 
         Idempotent: if the workout is already scheduled for that date, this
         is a no-op that reports success without creating a duplicate entry.

@@ -98,3 +98,65 @@ async def test_get_workout_types():
     client.get_workout_types.side_effect = RuntimeError("boom")
     raw = await app.call_tool("get_workout_types", {})
     assert "Error retrieving workout types: boom" in raw[0][0].text
+
+
+@pytest.mark.asyncio
+async def test_scheduled_listing_retries_until_new_entry_appears(monkeypatch):
+    # Live: a listing right after scheduling omitted the new entry.
+    sleeps = []
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+    monkeypatch.setattr(workouts.asyncio, "sleep", fake_sleep)
+    entry = {"scheduleDate": "2026-12-28", "scheduledWorkoutId": 99, "workoutId": 5, "workoutName": "Swim"}
+    client = Mock()
+    client.query_garmin_graphql.side_effect = [
+        {"data": {"workoutScheduleSummariesScalar": []}},
+        {"data": {"workoutScheduleSummariesScalar": [entry]}},
+    ]
+    workouts.configure(client)
+    app = FastMCP("lag")
+    workouts.register_tools(app)
+    result = await invoke(app, "get_scheduled_workouts", {
+        "start_date": "2026-12-28", "end_date": "2026-12-28", "expect_scheduled_workout_ids": [99]})
+    assert result["count"] == 1
+    assert result["attempts"] == 2
+    assert result["missing_scheduled_workout_ids"] == []
+    assert sleeps == [2]
+
+
+@pytest.mark.asyncio
+async def test_scheduled_listing_reports_still_missing(monkeypatch):
+    async def fake_sleep(seconds):
+        return None
+    monkeypatch.setattr(workouts.asyncio, "sleep", fake_sleep)
+    client = Mock()
+    client.query_garmin_graphql.return_value = {"data": {"workoutScheduleSummariesScalar": []}}
+    workouts.configure(client)
+    app = FastMCP("lag2")
+    workouts.register_tools(app)
+    result = await invoke(app, "get_scheduled_workouts", {
+        "start_date": "2026-12-28", "end_date": "2026-12-28", "expect_scheduled_workout_ids": [99]})
+    assert result["missing_scheduled_workout_ids"] == [99]
+    assert result["attempts"] == 3
+    assert client.query_garmin_graphql.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_scheduled_listing_no_retry_without_expectation():
+    client = Mock()
+    client.query_garmin_graphql.return_value = {"data": {"workoutScheduleSummariesScalar": []}}
+    workouts.configure(client)
+    app = FastMCP("lag3")
+    workouts.register_tools(app)
+    raw = await app.call_tool("get_scheduled_workouts", {"start_date": "2026-12-28", "end_date": "2026-12-28"})
+    assert "No workouts scheduled" in raw[0][0].text
+    assert client.query_garmin_graphql.call_count == 1
+
+
+def test_pool_workout_stored_by_garmin_has_no_spurious_warnings():
+    # Live 1806624577: segment poolLength null, workout poolLength 25.
+    from garmin_mcp.workout_analysis import analyze_workout
+    workout = pool_template()
+    workout["workoutSegments"][0]["poolLength"] = None
+    codes = {i["code"] for i in analyze_workout(workout)["issues"]}
+    assert "SEGMENT_POOL_LENGTH" not in codes
