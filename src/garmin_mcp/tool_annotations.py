@@ -101,6 +101,8 @@ READ_ONLY_TOOLS = frozenset(
         "validate_workout_structure",
         "get_server_version",
         "get_workout_types",
+        "analyze_swim_activity",
+        "estimate_css",
         "count_activities",
         "preview_cycling_workout",
         "get_acclimation",
