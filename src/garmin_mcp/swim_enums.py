@@ -1,59 +1,47 @@
-"""Single source of truth for Garmin swim stroke and equipment IDs.
+"""Swim stroke, equipment and drill IDs, and how to check them.
 
 Used by the pool builder (swimming.py), the upload validator (workouts.py),
 the structure lint (workout_analysis.py) and the workout://reference/structure
-resource, so the four can never disagree again.
-
-Every ID below was read back from a stored workout on a real account
-(get_workout_by_id raw=true): 1 any_stroke ("Braçada" in the app), 4 drill
-("Exercício"), the four named strokes, and equipment 0-5. IDs not listed here
-are passed through with a warning, never rejected: Garmin may define more
-(for example an individual-medley stroke), and get_workout_types lists them.
-Do not add an ID here without reading it back from Garmin.
+resource, so the four can never disagree. The maps are Garmin's own
+dictionaries (garmin_workout_types.py). IDs outside them are passed through
+with a warning, never rejected, because Garmin adds entries over time.
 """
-
-STROKE_TYPES = {
-    0: None,           # no stroke set; the watch lets the swimmer choose
-    1: "any_stroke",
-    2: "backstroke",
-    3: "breaststroke",
-    4: "drill",
-    5: "fly",
-    6: "free",
-}
-
-EQUIPMENT_TYPES = {
-    0: None,           # no equipment
-    1: "fins",
-    2: "kickboard",
-    3: "paddles",
-    4: "pull_buoy",
-    5: "snorkel",
-}
+from garmin_mcp.garmin_workout_types import DRILL_TYPES, EQUIPMENT_TYPES, STROKE_TYPES
 
 # Friendly names accepted by the builder's "stroke" / "equipment" shorthands.
 STROKE_ALIASES = {
     "none": 0, "choice": 0,
     "any": 1, "any_stroke": 1,
-    "back": 2, "backstroke": 2,
-    "breast": 3, "breaststroke": 3,
-    "drill": 4,
-    "fly": 5, "butterfly": 5,
-    "free": 6, "freestyle": 6, "crawl": 6,
+    "back": 2, "backstroke": 2, "costas": 2,
+    "breast": 3, "breaststroke": 3, "brucos": 3, "bruços": 3,
+    "drill": 4, "tecnica": 4, "técnica": 4, "exercicio": 4, "exercício": 4,
+    "fly": 5, "butterfly": 5, "mariposa": 5, "borboleta": 5,
+    "free": 6, "freestyle": 6, "crawl": 6, "livres": 6,
+    "im": 7, "medley": 7, "individual_medley": 7, "estilos": 7,
+    "mixed": 8, "misto": 8,
+    "im_by_round": 9, "individual_medley_by_round": 9,
+    "reverse_im_by_round": 10, "reverse_individual_medley_by_round": 10,
 }
 
 EQUIPMENT_ALIASES = {
     "none": 0,
-    "fins": 1,
-    "kickboard": 2, "board": 2,
-    "paddles": 3,
-    "pull_buoy": 4, "buoy": 4,
-    "snorkel": 5,
+    "fins": 1, "barbatanas": 1, "aletas": 1,
+    "kickboard": 2, "board": 2, "prancha": 2,
+    "paddles": 3, "palas": 3, "palmares": 3,
+    "pull_buoy": 4, "buoy": 4, "pullbuoy": 4,
+    "snorkel": 5, "tubo": 5,
+}
+
+DRILL_ALIASES = {
+    "kick": 1, "pernas": 1, "pontape": 1, "pontapé": 1,
+    "pull": 2, "bracos": 2, "braços": 2,
+    "drill": 3,
 }
 
 ENUM_FIELDS = {
     "strokeType": ("strokeTypeId", "strokeTypeKey", STROKE_TYPES),
     "equipmentType": ("equipmentTypeId", "equipmentTypeKey", EQUIPMENT_TYPES),
+    "drillType": ("drillTypeId", "drillTypeKey", DRILL_TYPES),
 }
 
 
@@ -85,8 +73,14 @@ def equipment_block(value) -> dict:
     return {"equipmentTypeId": ident, "equipmentTypeKey": EQUIPMENT_TYPES.get(ident), "displayOrder": ident}
 
 
+def drill_block(value) -> dict:
+    """Full drillType block (kick, pull, drill) from an ID or a friendly name."""
+    ident = _resolve(value, DRILL_ALIASES, DRILL_TYPES, "drill type")
+    return {"drillTypeId": ident, "drillTypeKey": DRILL_TYPES.get(ident), "displayOrder": ident}
+
+
 def check_enum_block(field: str, block: dict, path: str, repair: bool = True) -> list[dict]:
-    """Check one strokeType/equipmentType block against the shared map.
+    """Check one strokeType/equipmentType/drillType block against the shared map.
 
     Returns lint-style issues ({code, path, message, severity}). A key that
     contradicts a known ID is an error. An ID outside the map is a warning.
@@ -151,7 +145,11 @@ def reference() -> dict:
         "equipmentType": {str(k): v for k, v in EQUIPMENT_TYPES.items()},
         "equipment_shape": ("{equipmentTypeId, equipmentTypeKey, displayOrder}. A known ID needs its exact key or no key: "
                             "a missing or null key is filled in, a different key is rejected. Omitted means none (0)."),
+        "drillType": {str(k): v for k, v in DRILL_TYPES.items()},
+        "drill_shape": ("{drillTypeId, drillTypeKey, displayOrder}, with strokeType 4 (drill). In Garmin's dictionary; "
+                        "not yet read back from a stored workout."),
         "unknown_ids": ("IDs outside these maps are uploaded with a warning, not rejected. "
-                        "get_workout_types lists every ID Garmin defines."),
-        "aliases": {"stroke": sorted(STROKE_ALIASES), "equipment": sorted(EQUIPMENT_ALIASES)},
+                        "get_workout_types lists every ID Garmin defines and what changed since this map."),
+        "aliases": {"stroke": sorted(STROKE_ALIASES), "equipment": sorted(EQUIPMENT_ALIASES),
+                    "drill_type": sorted(DRILL_ALIASES)},
     }

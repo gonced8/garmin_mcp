@@ -3074,8 +3074,13 @@ def register_tools(app):
 
         Rest laps are listed with their duration. by_workout_step groups the
         swim laps by the structured-workout step they belong to, so prescribed
-        and swum paces can be compared. Lengths faster than 2.2 m/s are treated
-        as recording glitches and left out (listed in excluded_glitch_laps).
+        and swum paces can be compared.
+
+        A drill entry added at the end to make up lengths the watch missed is
+        recorded by Garmin as impossibly fast lengths; it is reported as a
+        distance_correction and counted in recorded_distance_m, but not in
+        pace or SWOLF. Laps where one length took much longer than the others
+        are flagged possible_missed_length.
 
         Args:
             activity_id: A lap_swimming activity ID
@@ -3097,15 +3102,20 @@ def register_tools(app):
     async def estimate_css(num_activities: int = 10) -> str:
         """Estimate critical swim speed (CSS) from recent pool swims.
 
-        Takes the fastest continuous freestyle lap at each distance (100 m or
-        more) across the most recent lap_swimming activities and fits the
-        critical-speed model distance = CS * time + D'. Returns CSS as pace
-        and speed, the efforts used, the fit quality and the caveats.
+        Uses clean continuous freestyle laps of 100 m or more (no drills,
+        mixed strokes, distance corrections or possible missed lengths):
+        - critical_speed_fit (preferred): distance = CS * time + D' over the
+          best effort at each distance; needs one effort of 300 m or more.
+        - riegel_extrapolation otherwise: from the best effort (150 m+ preferred)
+          predicts 200 m and 400 m times with Riegel's fatigue law (exponent
+          1.05, range 1.03-1.08) and applies CSS = (T400 - T200) / 2. Works with
+          ordinary 100-200 m repeats.
+        per_activity gives one Riegel estimate per session to follow the trend.
 
-        This is an estimate from training laps, not a measured CSS: efforts
-        were not all-out, so it is usually slower than a CSS test (400 m and
-        200 m time trials) would give. Use it as a starting point for
-        create_swim_workout's css_seconds_per_100m, and say so.
+        These are estimates from training laps, not a measured CSS: an effort
+        that was not near-maximal gives a slower CSS, and 100 m efforts tend
+        to give a faster one. Say so when using the result, e.g. as
+        create_swim_workout's css_seconds_per_100m.
 
         Args:
             num_activities: Recent lap_swimming activities to read (default 10, max 30)

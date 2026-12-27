@@ -58,11 +58,11 @@ def test_inconsistent_pair_rejected(field, block):
 
 
 def test_unknown_id_warns_and_passes():
-    step = {"strokeType": {"strokeTypeId": 7, "strokeTypeKey": "individual_medley"}}
+    step = {"strokeType": {"strokeTypeId": 42, "strokeTypeKey": "underwater"}}
     warnings = []
     _normalize_workout_steps(wrap(step), warnings)
-    assert len(warnings) == 1 and "strokeTypeId 7" in warnings[0]
-    assert step["strokeType"]["strokeTypeKey"] == "individual_medley"
+    assert len(warnings) == 1 and "strokeTypeId 42" in warnings[0]
+    assert step["strokeType"]["strokeTypeKey"] == "underwater"
 
 
 def test_lint_reports_same_findings_without_repairing():
@@ -71,7 +71,7 @@ def test_lint_reports_same_findings_without_repairing():
     assert issues[0]["severity"] == "error"
     workout = {"workoutSegments": [{"workoutSteps": [
         {"stepOrder": 1, "endCondition": {"conditionTypeKey": "distance"}, "endConditionValue": 50,
-         "strokeType": {"strokeTypeId": 8}}]}]}
+         "strokeType": {"strokeTypeId": 42}}]}]}
     result = analyze_workout(workout)
     assert result["valid"]
     assert any(i["code"] == "UNKNOWN_STROKETYPE" for i in result["issues"])
@@ -89,3 +89,49 @@ def test_reference_uses_the_shared_map():
     assert fields["strokeType"] == {str(k): v for k, v in STROKE_TYPES.items()}
     assert fields["equipmentType"] == {str(k): v for k, v in EQUIPMENT_TYPES.items()}
     assert "filled in" in fields["equipment_shape"]
+
+
+def test_full_garmin_dictionary_is_wired_in():
+    from garmin_mcp import garmin_workout_types as gwt
+    from garmin_mcp import workouts
+    assert STROKE_TYPES[7] == "individual_medley" and STROKE_TYPES[10] == "reverse_individual_medley_by_round"
+    assert workouts.END_CONDITION_TYPE_IDS["repetition.swim.css.offset"] == 16
+    assert workouts.KNOWN_TARGET_TYPE_IDS[17] == frozenset(["swim.css.offset"])
+    assert gwt.DRILL_TYPES == {1: "kick", 2: "pull", 3: "drill"}
+
+
+@pytest.mark.parametrize("field,block", [
+    ("stepType", {"stepTypeId": 8, "stepTypeKey": "main"}),
+    ("drillType", {"drillTypeId": 1, "drillTypeKey": "kick"}),
+])
+def test_newer_dictionary_entries_accepted(field, block):
+    warnings = []
+    _normalize_workout_steps(wrap({field: block}), warnings)
+    assert warnings == []
+
+
+def test_drill_type_mismatch_and_fill():
+    with pytest.raises(ValueError):
+        _normalize_workout_steps(wrap({"drillType": {"drillTypeId": 1, "drillTypeKey": "pull"}}))
+    step = {"drillType": {"drillTypeId": 2}}
+    _normalize_workout_steps(wrap(step))
+    assert step["drillType"]["drillTypeKey"] == "pull"
+
+
+def test_sport_type_checked_and_filled():
+    workout = {"sportType": {"sportTypeId": 4}, "workoutSegments": [{"sportType": {"sportTypeKey": "swimming"}, "workoutSteps": []}]}
+    _normalize_workout_steps(workout)
+    assert workout["sportType"]["sportTypeKey"] == "swimming"
+    assert workout["workoutSegments"][0]["sportType"]["sportTypeId"] == 4
+    with pytest.raises(ValueError, match="sportTypeId 4 is 'swimming'"):
+        _normalize_workout_steps({"sportType": {"sportTypeId": 4, "sportTypeKey": "running"}, "workoutSegments": []})
+    warnings = []
+    _normalize_workout_steps({"sportType": {"sportTypeId": 99}, "workoutSegments": []}, warnings)
+    assert "not in Garmin's dictionary" in warnings[0]
+
+
+def test_portuguese_aliases():
+    from garmin_mcp.swim_enums import drill_block
+    assert stroke_block("bruços")["strokeTypeKey"] == "breaststroke"
+    assert equipment_block("barbatanas")["equipmentTypeKey"] == "fins"
+    assert drill_block("pernas")["drillTypeKey"] == "kick"

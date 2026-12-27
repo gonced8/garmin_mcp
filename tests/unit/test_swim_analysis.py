@@ -5,7 +5,7 @@ import pytest
 from mcp.server.fastmcp import FastMCP
 
 from garmin_mcp import activity_analysis
-from garmin_mcp.swim_analysis import analyze_laps, continuous_efforts, estimate_css, format_pace
+from garmin_mcp.swim_analysis import analyze_laps, continuous_efforts, estimate_css, format_pace, riegel_css
 
 
 def lap(index, lengths, step=None, duration=None):
@@ -41,13 +41,33 @@ def test_lap_analysis_paces_rests_and_steps():
     assert result["laps"][1] == {"lap_number": 2, "type": "rest", "duration_s": 20, "workout_step_index": 1}
 
 
-def test_glitch_lengths_are_excluded():
-    # Live: a 175 m lap recorded in 1 s.
-    glitch = lap(9, [(0.15, "DRILL")] * 7)
-    result = analyze_laps({"lapDTOs": [swim(1, 100, 100), glitch]})
-    assert result["summary"]["swim_distance_m"] == 100
-    assert result["summary"]["excluded_glitch_laps"] == [9]
-    assert continuous_efforts({"lapDTOs": [glitch]}) == []
+def test_manual_distance_correction_counts_distance_not_pace():
+    # Live: the swimmer adds a drill with the missing distance; Garmin records 175 m in 1 s.
+    correction = lap(9, [(0.15, "DRILL")] * 7)
+    result = analyze_laps({"lapDTOs": [swim(1, 100, 100), correction]})
+    summary = result["summary"]
+    assert summary["recorded_distance_m"] == 275
+    assert summary["swim_distance_m"] == 100
+    assert summary["distance_correction_m"] == 175
+    assert summary["moving_pace"] == "1:40/100m"
+    assert summary["distance_correction_laps"] == [9]
+    assert continuous_efforts({"lapDTOs": [correction]}) == []
+
+
+def test_fast_non_drill_lengths_are_glitches():
+    glitch = lap(3, [(0.2, "FREESTYLE")] * 2)
+    summary = analyze_laps({"lapDTOs": [swim(1, 100, 100), glitch]})["summary"]
+    assert summary["excluded_glitch_laps"] == [3]
+    assert summary["recorded_distance_m"] == 100
+
+
+def test_possible_missed_length_is_flagged_and_not_a_css_effort():
+    # Four lengths recorded but one took twice as long: likely 125 m counted as 100 m.
+    suspicious = lap(2, [(25, "FREESTYLE"), (25, "FREESTYLE"), (50, "FREESTYLE"), (25, "FREESTYLE")])
+    result = analyze_laps({"lapDTOs": [suspicious]})
+    assert result["laps"][0]["possible_missed_length"] is True
+    assert result["summary"]["possible_missed_length_laps"] == [2]
+    assert continuous_efforts({"lapDTOs": [suspicious]}) == []
 
 
 def test_mixed_or_drill_laps_are_not_css_efforts():
@@ -55,41 +75,62 @@ def test_mixed_or_drill_laps_are_not_css_efforts():
     assert continuous_efforts({"lapDTOs": [mixed, swim(2, 100, 100, stroke="DRILL")]}) == []
 
 
-def test_css_recovers_a_known_critical_speed():
+def test_css_fit_recovers_a_known_critical_speed():
     # Efforts generated from CS 0.9 m/s and D' 20 m: t = (d - 20) / 0.9.
     def effort(index, metres):
         seconds = (metres - 20) / 0.9
         return lap(index, [(seconds / (metres / 25), "FREESTYLE")] * int(metres / 25))
     splits = {"lapDTOs": [effort(1, 100), effort(2, 200), effort(3, 400)]}
     result = estimate_css([{"activity_id": 1, "date": "2026-12-01", "splits": splits}])
-    assert result["status"] == "estimated"
-    assert result["css_speed_mps"] == pytest.approx(0.9, abs=1e-3)
+    assert result["method_used"] == "critical_speed_fit"
+    fit = result["critical_speed_fit"]
+    assert fit["css_speed_mps"] == pytest.approx(0.9, abs=1e-3)
     assert result["css_seconds_per_100m"] == pytest.approx(111.1, abs=0.1)
-    assert result["d_prime_m"] == pytest.approx(20, abs=0.1)
-    assert result["r_squared"] == pytest.approx(1.0)
+    assert fit["d_prime_m"] == pytest.approx(20, abs=0.1)
 
 
-def test_css_uses_best_effort_per_distance_across_activities():
+def test_two_point_fit_equals_classic_test():
     slow = {"lapDTOs": [swim(1, 200, 120), swim(2, 400, 130)]}
     fast = {"lapDTOs": [swim(1, 200, 100)]}
     result = estimate_css([{"activity_id": 1, "splits": slow}, {"activity_id": 2, "splits": fast}])
-    used = {p["distance_m"]: p["activity_id"] for p in result["efforts_used"]}
+    used = {p["distance_m"]: p["activity_id"] for p in result["critical_speed_fit"]["efforts_used"]}
     assert used == {200: 2, 400: 1}
-    # Two-point fit equals the classic test: (T400 - T200) / 2.
     assert result["css_seconds_per_100m"] == pytest.approx((520 - 200) / 2, abs=0.1)
 
 
-def test_css_refuses_without_a_long_effort():
-    splits = {"lapDTOs": [swim(1, 100, 90), swim(2, 150, 109)]}
-    result = estimate_css([{"activity_id": 1, "splits": splits}])
-    assert result["status"] == "insufficient_data"
-    assert "css_seconds_per_100m" not in result
-    assert len(result["efforts_used"]) == 2
+def test_riegel_from_short_training_efforts():
+    # Live 26/12: best continuous 150 m in 163.4 s, no effort of 300 m.
+    splits = {"lapDTOs": [swim(1, 100, 90), swim(2, 150, 163.4 / 1.5)]}
+    result = estimate_css([{"activity_id": 1, "date": "2026-12-26", "splits": splits}])
+    assert result["status"] == "estimated"
+    assert result["method_used"] == "riegel_extrapolation"
+    assert "critical_speed_fit" not in result
+    assert result["riegel_extrapolation"]["source_effort"]["distance_m"] == 150  # 150 m preferred over 100 m
+    expected = 163.4 * ((400 / 150) ** 1.05 - (200 / 150) ** 1.05) / 2
+    assert result["css_seconds_per_100m"] == pytest.approx(expected, abs=0.1)
+    fast, slow = result["riegel_extrapolation"]["range_seconds_per_100m"]
+    assert fast < result["css_seconds_per_100m"] < slow
 
 
-def test_css_inconsistent_data():
-    splits = {"lapDTOs": [swim(1, 300, 130), swim(2, 400, 90)]}
-    assert estimate_css([{"activity_id": 1, "splits": splits}])["status"] == "inconsistent_data"
+def test_riegel_matches_classic_test_for_a_riegel_swimmer():
+    # A swimmer who follows Riegel exactly: CSS from 200 m equals (T400 - T200) / 2.
+    t200 = 200.0
+    t400 = t200 * 2 ** 1.05
+    assert riegel_css(200, t200) == pytest.approx((t400 - t200) / 2)
+
+
+def test_per_activity_trend_and_100m_warning():
+    a = {"activity_id": 1, "date": "2026-12-01", "splits": {"lapDTOs": [swim(1, 100, 100)]}}
+    b = {"activity_id": 2, "date": "2026-12-08", "splits": {"lapDTOs": [swim(1, 100, 95)]}}
+    result = estimate_css([a, b])
+    assert [x["activity_id"] for x in result["per_activity"]] == [1, 2]
+    assert result["per_activity"][1]["css_seconds_per_100m"] < result["per_activity"][0]["css_seconds_per_100m"]
+    assert any("only 100 m" in c for c in result["caveats"])
+
+
+def test_no_clean_effort():
+    splits = {"lapDTOs": [swim(1, 50, 90), swim(2, 100, 100, stroke="DRILL")]}
+    assert estimate_css([{"activity_id": 1, "splits": splits}])["status"] == "insufficient_data"
 
 
 def test_format_pace():

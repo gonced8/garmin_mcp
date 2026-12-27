@@ -3,7 +3,7 @@ import math
 from copy import deepcopy
 from garminconnect.workout import SwimmingWorkout
 
-from garmin_mcp.swim_enums import EQUIPMENT_TYPES, STROKE_TYPES, equipment_block, stroke_block
+from garmin_mcp.swim_enums import EQUIPMENT_TYPES, STROKE_TYPES, drill_block, equipment_block, stroke_block
 
 METER = {"unitId": 1, "unitKey": "meter", "factor": 100}
 SPORT = {"sportTypeId": 4, "sportTypeKey": "swimming"}
@@ -16,7 +16,8 @@ EQUIPMENT = EQUIPMENT_TYPES
 
 # Builder-only step fields. They are turned into Garmin fields and removed
 # before upload.
-SHORTHAND_FIELDS = ("pace_seconds_per_100m", "css_percent", "apply_css", "stroke", "equipment")
+SHORTHAND_FIELDS = ("pace_seconds_per_100m", "css_percent", "css_offset_seconds", "apply_css",
+                    "stroke", "equipment", "drill_type")
 
 
 def _positive(value, label):
@@ -61,14 +62,23 @@ def _apply_shorthands(step, path, css_seconds_per_100m):
             raise ValueError(f"{path}: give equipment or equipmentType, not both")
         step["equipmentType"] = equipment_block(step.pop("equipment"))
 
+    if "drill_type" in step:
+        if "drillType" in step:
+            raise ValueError(f"{path}: give drill_type or drillType, not both")
+        step["drillType"] = drill_block(step.pop("drill_type"))
+        step.setdefault("strokeType", stroke_block("drill"))
+
     pace = step.pop("pace_seconds_per_100m", None)
     percent = step.pop("css_percent", None)
+    offset = step.pop("css_offset_seconds", None)
     apply_css = step.pop("apply_css", True)
     if not isinstance(apply_css, bool):
         raise ValueError(f"{path}.apply_css must be true or false")
-    if pace is not None and percent is not None:
-        raise ValueError(f"{path}: give pace_seconds_per_100m or css_percent, not both")
-    explicit = (pace is not None or percent is not None)
+    given = [n for n, v in (("pace_seconds_per_100m", pace), ("css_percent", percent),
+                            ("css_offset_seconds", offset)) if v is not None]
+    if len(given) > 1:
+        raise ValueError(f"{path}: give only one of {given}, not both")
+    explicit = bool(given)
     if explicit and not _is_unset_target(step):
         raise ValueError(f"{path}: a pace shorthand cannot be combined with an explicit targetType")
     is_distance = (step.get("endCondition") or {}).get("conditionTypeId") == 3 or \
@@ -85,6 +95,17 @@ def _apply_shorthands(step, path, css_seconds_per_100m):
         if high > 200:
             raise ValueError(f"{path}.css_percent must be at most 200 (percent of CSS speed)")
         speeds = (css_speed(css_seconds_per_100m, low), css_speed(css_seconds_per_100m, high))
+    elif offset is not None:
+        if css_seconds_per_100m is None:
+            raise ValueError(f"{path}.css_offset_seconds needs css_seconds_per_100m on the workout")
+        offsets = offset if isinstance(offset, (list, tuple)) else [offset, offset]
+        if len(offsets) != 2 or any(isinstance(o, bool) or not isinstance(o, (int, float))
+                                    or not math.isfinite(o) for o in offsets):
+            raise ValueError(f"{path}.css_offset_seconds must be a number or a [a, b] pair of seconds")
+        paces = sorted(css_seconds_per_100m + o for o in offsets)
+        if paces[0] <= 0:
+            raise ValueError(f"{path}.css_offset_seconds makes the pace zero or negative")
+        speeds = (100.0 / paces[1], 100.0 / paces[0])
     elif css_seconds_per_100m is not None and apply_css and is_distance and _is_unset_target(step):
         speeds = (css_speed(css_seconds_per_100m),) * 2
 
@@ -103,8 +124,11 @@ def build_swim_json(name, steps, pool_length_m=25, css_seconds_per_100m=None, de
     device's configured CSS. It becomes the default pace target for distance
     steps that have no target of their own. A step keeps its own targetType,
     and can set pace_seconds_per_100m (absolute, number or [fast, slow]) or
-    css_percent (percent of CSS speed, number or range) instead. Set
-    apply_css false on a distance step to leave it without a pace target.
+    css_percent (percent of CSS speed, number or range) or css_offset_seconds
+    (seconds per 100 m added to CSS, number or range; +5 = 5 s slower)
+    instead. Set apply_css false on a distance step to leave it without a
+    pace target. drill_type (kick, pull, drill) sets a drillType block and,
+    unless given, stroke drill.
 
     Non-fatal findings (unknown stroke IDs, lint warnings) are appended to
     warnings when a list is given.

@@ -103,3 +103,26 @@ def test_expected_distance_mismatch_is_still_an_error():
     result = analyze_workout(build_swim_json("t", [distance_step(100)]), expected_distance_m=200)
     assert not result["valid"]
     assert result["issues"][-1]["code"] == "DISTANCE_MISMATCH"
+
+
+def test_css_offset_seconds():
+    a = {**distance_step(100), "css_offset_seconds": 5}
+    b = {**distance_step(100), "css_offset_seconds": [-3, 10]}
+    out = steps_of(build_swim_json("t", [a, b], css_seconds_per_100m=115))
+    assert out[0]["targetValueOne"] == pytest.approx(100 / 120)
+    assert out[1]["targetValueOne"] == pytest.approx(100 / 125)   # slower first
+    assert out[1]["targetValueTwo"] == pytest.approx(100 / 112)
+    with pytest.raises(ValueError, match="needs css"):
+        build_swim_json("t", [{**distance_step(100), "css_offset_seconds": 5}])
+    with pytest.raises(ValueError, match="only one"):
+        build_swim_json("t", [{**distance_step(100), "css_offset_seconds": 5, "css_percent": 80}],
+                        css_seconds_per_100m=100)
+
+
+def test_drill_type_shorthand_sets_drill_stroke():
+    kick = distance_step(50)
+    kick.pop("strokeType")
+    kick.update(drill_type="kick", equipment="kickboard")
+    out = steps_of(build_swim_json("t", [kick]))[0]
+    assert out["drillType"] == {"drillTypeId": 1, "drillTypeKey": "kick", "displayOrder": 1}
+    assert out["strokeType"]["strokeTypeKey"] == "drill"

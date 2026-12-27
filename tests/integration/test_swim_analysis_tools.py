@@ -59,12 +59,12 @@ async def test_create_swim_workout_description_targets_and_warnings():
          "stroke": "free", "css_percent": 80},
         {"type": "ExecutableStepDTO", "stepType": {"stepTypeId": 3, "stepTypeKey": "interval"},
          "endCondition": {"conditionTypeId": 3, "conditionTypeKey": "distance"}, "endConditionValue": 50,
-         "strokeType": {"strokeTypeId": 7}},
+         "strokeType": {"strokeTypeId": 42}},
     ]
     result = await invoke(app, "create_swim_workout", {"name": "W", "steps": steps, "css_seconds_per_100m": 100,
                                                        "description": "notes"})
     assert result["status"] == "success"
-    assert any("strokeTypeId 7" in w for w in result["warnings"])
+    assert any("strokeTypeId 42" in w for w in result["warnings"])
     payload = client.upload_workout.call_args.args[0]
     assert payload["description"] == "notes"
     first = payload["workoutSegments"][0]["workoutSteps"][0]
@@ -89,12 +89,16 @@ async def test_validate_allows_trailing_rest_and_checks_strokes():
 @pytest.mark.asyncio
 async def test_get_workout_types():
     client = Mock()
-    client.get_workout_types.return_value = {"workoutStrokeTypes": [{"strokeTypeId": 4, "strokeTypeKey": "drill"}]}
+    client.get_workout_types.return_value = {"workoutStrokeTypes": [
+        {"strokeTypeId": 4, "strokeTypeKey": "drill"}, {"strokeTypeId": 11, "strokeTypeKey": "new_stroke"}]}
     workouts.configure(client)
     app = FastMCP("types")
     workouts.register_tools(app)
     result = await invoke(app, "get_workout_types", {})
-    assert result["workoutStrokeTypes"][0]["strokeTypeKey"] == "drill"
+    assert result["types"]["workoutStrokeTypes"][0]["strokeTypeKey"] == "drill"
+    diff = result["differences_from_bundled_map"]["workoutStrokeTypes"]
+    assert diff["added"] == {"11": "new_stroke"}
+    assert "6" in diff["removed"]  # the stub list leaves out the other strokes
     client.get_workout_types.side_effect = RuntimeError("boom")
     raw = await app.call_tool("get_workout_types", {})
     assert "Error retrieving workout types: boom" in raw[0][0].text

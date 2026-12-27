@@ -1435,12 +1435,14 @@ including warmup, drill rounds, repeated main intervals, timed rests and cooldow
 step shorthands and open (`lap.button`) rests. Set `poolLength` and
 `poolLengthUnit` on the workout; Garmin discards segment-level pool length.
 
-Stroke and equipment IDs come from one map (`swim_enums.py`) shared by the
-builder, the upload validator, the lint and the reference. It includes
-`any_stroke` (1) and `drill` (4), both read back from a real account. A known ID
-with a missing key gets its key filled in; a contradicting key is rejected; an
-ID outside the map is uploaded with a warning. `get_workout_types` lists every
-ID Garmin defines.
+Every ID/key map the validators use is Garmin's own dictionary
+(`garmin_workout_types.py`, a snapshot of `/workout-service/workout/types`): step,
+sport, end condition and target types, and for swimming all ten strokes
+(including individual medley and mixed), five equipment types, drill types
+(kick, pull, drill) and swim instructions. A known ID with a missing key gets its
+key filled in; a contradicting key is rejected; an ID outside the snapshot is
+uploaded with a warning. `get_workout_types` returns the live list and what
+changed since the snapshot.
 
 `create_swim_workout` accepts a name, DTO steps, pool length in meters, an
 optional **absolute** `css_seconds_per_100m` pace and an optional `description`.
@@ -1451,9 +1453,10 @@ target of their own; it never overwrites a step's own target. Per step you can s
 | Field | Meaning |
 |---|---|
 | `css_percent` | Percent of CSS speed, number or range: 70 at CSS 120 s = 171 s/100 m |
+| `css_offset_seconds` | Seconds added to CSS, number or range: `5` = CSS + 5 s/100 m |
 | `pace_seconds_per_100m` | Absolute pace, number or `[fast, slow]` range |
 | `apply_css: false` | Leave this distance step without a pace target |
-| `stroke`, `equipment` | Names (`free`, `drill`, `pull_buoy`, ...) instead of full blocks |
+| `stroke`, `equipment`, `drill_type` | Names (`free`, `im`, `pull_buoy`, `kick`, ...) instead of full blocks |
 
 Before scheduling, fetch the workout and call `validate_workout_structure` with
 `expected_distance_m` (a mismatch is an error). Distance/rest totals expand nested
@@ -1464,6 +1467,13 @@ duration estimate. Trailing rests are warnings, or `info` with
 `allow_trailing_rest=true`.
 
 After swimming, `analyze_swim_activity` gives pace, strokes per length and SWOLF
-per lap and per workout step. `estimate_css` fits the critical-speed model to the
-best continuous freestyle laps of recent swims. It is a training-data estimate,
-not a CSS test, and returns no value until there is a best effort of 300 m or more.
+per lap and per workout step. A drill added at the end to make up lengths the
+watch missed counts toward distance but not pace; laps with a likely uncounted
+length are flagged.
+
+`estimate_css` estimates CSS from the best clean continuous freestyle laps of
+recent swims. With an effort of 300 m or more it fits the critical-speed model;
+otherwise it extrapolates the best 100-200 m effort with Riegel's fatigue law
+(exponent 1.05, range 1.03-1.08) and reports one estimate per session, so the
+trend can be followed without a CSS test. Both are training-data estimates, not
+a measured CSS.

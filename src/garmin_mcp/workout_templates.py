@@ -6,7 +6,7 @@ read and use as templates for creating custom workouts via upload_workout.
 """
 import json
 
-from garmin_mcp import swim_enums
+from garmin_mcp import garmin_workout_types, swim_enums
 
 # =============================================================================
 # WORKOUT TEMPLATES
@@ -327,13 +327,18 @@ WORKOUT_STRUCTURE_REFERENCE["swimming_fields"] = {
     "distance": "endCondition ID 3 / distance; endConditionValue in meters; preferredEndConditionUnit uses the meter object above.",
     "lap_rest": {"endCondition": {"conditionTypeId": 1, "conditionTypeKey": "lap.button"}, "endConditionValue": None},
     **swim_enums.reference(),
+    "garmin_dictionary": ("Every ID/key map (steps, sports, end conditions, targets, strokes, equipment, drill and "
+                          "swim instruction types) is Garmin's own list, snapshot " + garmin_workout_types.SNAPSHOT_DATE +
+                          "; get_workout_types shows the live list and any differences."),
     "css": ("create_swim_workout css_seconds_per_100m is an absolute pace: 120 becomes pace.zone ID 6 at 0.833333 m/s "
             "on distance steps that have no target of their own. A step's own targetType is never overwritten."),
     "step_shorthands": {
         "pace_seconds_per_100m": "Absolute pace, number or [fast, slow] range; becomes pace.zone speeds.",
         "css_percent": "Percent of CSS speed, number or range: 70 at CSS 120 s = 120/0.70 = 171 s/100 m. Needs css_seconds_per_100m.",
+        "css_offset_seconds": "Seconds per 100 m added to CSS, number or range: +5 at CSS 115 s = 120 s/100 m. Needs css_seconds_per_100m.",
         "apply_css": "false keeps a distance step without the CSS default.",
-        "stroke": "Name or ID instead of a strokeType block (free, back, breast, fly, drill, any).",
+        "drill_type": "kick, pull or drill; sets drillType and, unless given, stroke drill (4).",
+        "stroke": "Name or ID instead of a strokeType block (free, back, breast, fly, drill, any, im, mixed).",
         "equipment": "Name or ID instead of an equipmentType block (fins, kickboard, paddles, pull_buoy, snorkel).",
     },
     "pace_zone_values": "targetValueOne is the slower speed, targetValueTwo the faster, both in m/s.",

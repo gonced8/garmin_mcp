@@ -8,7 +8,11 @@ import re
 import sys
 import datetime
 from garmin_mcp.workout_analysis import analyze_workout
-from garmin_mcp.swim_enums import ENUM_FIELDS, EQUIPMENT_TYPES, STROKE_TYPES, check_enum_block
+from garmin_mcp.swim_enums import ENUM_FIELDS, check_enum_block
+from garmin_mcp.garmin_workout_types import (
+    CONDITION_TYPES, DRILL_TYPES, EQUIPMENT_TYPES, SPORT_TYPES, STEP_TYPES, STROKE_TYPES, TARGET_TYPES,
+    SNAPSHOT_DATE, compare_with_live,
+)
 from typing import Any, Dict, List, Optional, Union
 
 _DATE_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
@@ -70,27 +74,15 @@ def _schedule_response_id(response: Any) -> Optional[str]:
 
     return find(payload)
 
-END_CONDITION_TYPE_IDS = {
-    "lap.button": 1,
-    "time": 2,
-    "distance": 3,
-    "calories": 4,
-    "power": 5,
-    "heart.rate": 6,
-    "iterations": 7,
-    "fixed.rest": 8,
-    "fixed.repetition": 9,
-    "reps": 10,
-    "training.peaks.tss": 11,
-}
+END_CONDITION_TYPE_IDS = {key: ident for ident, key in CONDITION_TYPES.items()}
 END_CONDITION_TYPE_KEYS = {
     condition_id: condition_key
     for condition_key, condition_id in END_CONDITION_TYPE_IDS.items()
 }
 
-# Verified from Garmin-created workouts and live upload/fetch/FIT probes. Unknown
-# target type IDs are allowed so we do not block valid Garmin targets that are
-# not in this partial mapping yet.
+# Garmin's full target dictionary (garmin_workout_types). IDs 1, 2, 4 and 6 were
+# also verified with live upload/fetch/FIT probes. Unknown target type IDs are
+# allowed so a target Garmin adds later is not blocked.
 #
 # Cycling power uses the same target type for both named FTP zones and absolute
 # watt ranges.  The payload shape selects the mode:
@@ -104,12 +96,7 @@ END_CONDITION_TYPE_KEYS = {
 # ID 2 with custom watt bounds exports as current/3-second power guidance.
 # ID 9 / power.lap is a distinct lap-average target and is intentionally not
 # substituted for that behavior here.
-KNOWN_TARGET_TYPE_IDS = {
-    1: frozenset(["no.target"]),
-    2: frozenset(["power.zone"]),
-    4: frozenset(["heart.rate.zone"]),
-    6: frozenset(["pace.zone"]),
-}
+KNOWN_TARGET_TYPE_IDS = {ident: frozenset([key]) for ident, key in TARGET_TYPES.items()}
 
 REJECTED_TARGET_TYPE_KEYS = {
     "power.between": (
@@ -333,9 +320,10 @@ def _validate_enum_blocks(step: dict, path: str, warnings: Optional[list] = None
     key raises, a missing key is filled in, an unknown ID adds a warning.
     """
     mappings = {
-        "stepType": ("stepTypeId", "stepTypeKey", {1: "warmup", 2: "cooldown", 3: "interval", 4: "recovery", 5: "rest", 6: "repeat"}),
+        "stepType": ("stepTypeId", "stepTypeKey", STEP_TYPES),
         "strokeType": ("strokeTypeId", "strokeTypeKey", STROKE_TYPES),
         "equipmentType": ("equipmentTypeId", "equipmentTypeKey", EQUIPMENT_TYPES),
+        "drillType": ("drillTypeId", "drillTypeKey", DRILL_TYPES),
         "endCondition": ("conditionTypeId", "conditionTypeKey", END_CONDITION_TYPE_KEYS),
     }
     for field in ("targetType", "secondaryTargetType", *mappings):
@@ -373,6 +361,38 @@ def _validate_enum_blocks(step: dict, path: str, warnings: Optional[list] = None
             raise ValueError(f"{path}.{field}: unknown properties {sorted(unknown)}")
 
 
+def _check_sport_types(workout_data: dict, warnings: Optional[list] = None) -> None:
+    """Check workout and segment sportType blocks against Garmin's dictionary.
+
+    A key that contradicts a known ID raises; a missing key is filled in; an
+    unknown ID adds a warning.
+    """
+    if not isinstance(workout_data, dict):
+        return
+    blocks = [("sportType", workout_data.get("sportType"))]
+    for index, segment in enumerate(workout_data.get("workoutSegments") or []):
+        if isinstance(segment, dict):
+            blocks.append((f"workoutSegments[{index}].sportType", segment.get("sportType")))
+    reverse = {key: ident for ident, key in SPORT_TYPES.items()}
+    for path, block in blocks:
+        if not isinstance(block, dict):
+            continue
+        ident, key = block.get("sportTypeId"), block.get("sportTypeKey")
+        if isinstance(ident, str) and ident.strip().isdigit():
+            ident = int(ident)
+            block["sportTypeId"] = ident
+        if ident in SPORT_TYPES:
+            if key is not None and key != SPORT_TYPES[ident]:
+                raise ValueError(f"{path} mismatch: sportTypeId {ident} is {SPORT_TYPES[ident]!r}, not {key!r}")
+            block["sportTypeKey"] = SPORT_TYPES[ident]
+        elif ident is None and key in reverse:
+            block["sportTypeId"] = reverse[key]
+        elif key in reverse and ident is not None:
+            raise ValueError(f"{path} mismatch: sportTypeKey {key!r} is sportTypeId {reverse[key]}, not {ident}")
+        elif warnings is not None and (ident is not None or key is not None):
+            warnings.append(f"{path}: sport {ident!r}/{key!r} is not in Garmin's dictionary snapshot")
+
+
 def _normalize_workout_steps(workout_data: dict, warnings: Optional[list] = None) -> None:
     """Repair recoverable step-shape mistakes before validation and upload.
 
@@ -380,6 +400,8 @@ def _normalize_workout_steps(workout_data: dict, warnings: Optional[list] = None
     warnings when a list is given.
     """
     steps = list(_iter_workout_steps(workout_data))
+
+    _check_sport_types(workout_data, warnings)
 
     # Preflight the complete workout so a later conflict cannot leave an
     # earlier step partially repaired.
@@ -1224,12 +1246,18 @@ def register_tools(app):
 
         This is Garmin's own list (GET /workout-service/workout/types), the
         source to check an ID against before using it in a workout.
+        differences_from_bundled_map lists IDs Garmin added, removed or renamed
+        since the snapshot the validators use; empty means they agree.
         """
         try:
             types = garmin_client.get_workout_types()
             if not types:
                 return "No workout types returned."
-            return json.dumps(types, indent=2)
+            return json.dumps({
+                "differences_from_bundled_map": compare_with_live(types),
+                "bundled_snapshot_date": SNAPSHOT_DATE,
+                "types": types,
+            }, indent=2)
         except Exception as e:
             return f"Error retrieving workout types: {str(e)}"
 
