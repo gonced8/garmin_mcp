@@ -1,6 +1,6 @@
 """Built-in tool profiles for GARMIN_TOOL_PROFILE.
 
-The server registers 155 tools. A profile narrows that to one area so an LLM
+The server registers 173 tools. A profile narrows that to one area so an LLM
 client carries less context, without the user having to list tool names in
 GARMIN_ENABLED_TOOLS. Each profile is a set of registered tool names; a unit
 test checks every name here against the tools the modules actually register,
@@ -13,6 +13,7 @@ CORE_TOOLS = frozenset(
     {
         "get_full_name",
         "get_heart_rate_zones",
+        "get_server_version",
         "get_unit_system",
         "get_user_profile",
         "get_userprofile_settings",
@@ -55,6 +56,7 @@ HEALTH_TOOLS = CORE_TOOLS | frozenset(
         "get_heart_rates_summary",
         "get_hydration_data",
         "get_lifestyle_logging_data",
+        "get_lifestyle_logging_range",
         "get_morning_training_readiness",
         "get_recovery_time_remaining",
         "get_respiration_data",
@@ -89,6 +91,9 @@ HEALTH_TOOLS = CORE_TOOLS | frozenset(
         "get_menstrual_calendar_data",
         "get_menstrual_data_for_date",
         "get_pregnancy_summary",
+        # ecg
+        "get_ecg_recording",
+        "get_ecg_recordings",
         # health metrics that live in the training module
         "get_fitnessage_data",
         "get_hrv_data",
@@ -127,7 +132,10 @@ ACTIVITIES_TOOLS = CORE_TOOLS | frozenset(
         "download_activity_file",
         "get_activity_fit_data",
         "get_activity_fit_messages",
+        "get_activity_resampled_stream",
         "get_power_duration_curve",
+        "analyze_swim_activity",
+        "estimate_css",
         "set_fit_download_dir",
         # gear_management
         "add_gear_to_activity",
@@ -153,6 +161,9 @@ WORKOUTS_TOOLS = CORE_TOOLS | frozenset(
         "get_training_plan_workouts",
         "get_workout_by_id",
         "get_workouts",
+        "list_strength_exercises",
+        "match_strength_exercise",
+        "resolve_strength_exercises",
         "schedule_workout",
         "schedule_workouts",
         "unschedule_workout",
@@ -160,9 +171,13 @@ WORKOUTS_TOOLS = CORE_TOOLS | frozenset(
         "upload_workout",
         "upload_workouts",
         # workout_builders
+        "preview_cycling_workout",
         "create_run_interval_workout",
         "create_run_workout",
         "create_strength_workout",
+        "create_swim_workout",
+        "validate_workout_structure",
+        "get_workout_types",
         "create_walk_run_workout",
         "create_z2_walk_workout",
         "schedule_week",
@@ -176,6 +191,8 @@ TRAINING_TOOLS = CORE_TOOLS | frozenset(
         # training
         "get_acclimation",
         "get_cycling_ftp",
+        "get_power_zones",
+        "set_power_zones",
         "get_endurance_score",
         "get_fitnessage_data",
         "get_hill_score",
@@ -211,6 +228,8 @@ TRAINING_TOOLS = CORE_TOOLS | frozenset(
         "get_primary_training_device",
         # power curve from activity_analysis
         "get_power_duration_curve",
+        "analyze_swim_activity",
+        "estimate_css",
     }
 )
 

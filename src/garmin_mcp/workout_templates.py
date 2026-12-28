@@ -6,6 +6,8 @@ read and use as templates for creating custom workouts via upload_workout.
 """
 import json
 
+from garmin_mcp import garmin_workout_types, swim_enums
+
 # =============================================================================
 # WORKOUT TEMPLATES
 # =============================================================================
@@ -282,17 +284,17 @@ WORKOUT_STRUCTURE_REFERENCE = {
     },
     "targetType_values": {
         "1": {"workoutTargetTypeKey": "no.target", "description": "No specific target"},
-        "2": {"workoutTargetTypeKey": "power.zone", "description": "Cycling power zone 1-7 (use zoneNumber; based on FTP %), or a custom % FTP range (targetValueOne/targetValueTwo as percentages with targetValueUnit {\"unitKey\": \"percent\"}). Do NOT use for absolute watt targets."},
+        "2": {"workoutTargetTypeKey": "power.zone", "description": "Cycling power target: use zoneNumber 1-7 for an FTP zone, targetValueOne/targetValueTwo as percentages with targetValueUnit {\"unitKey\": \"percent\"} for a custom FTP range, or targetValueOne/targetValueTwo as watts for an absolute range; omit zoneNumber for custom ranges."},
         "4": {"workoutTargetTypeKey": "heart.rate.zone", "description": "Heart rate zone (use zoneNumber 1-5 for named zones, or targetValueOne/targetValueTwo for custom bpm range)"},
-        "6 (running/swim)": {
+        "6": {
             "workoutTargetTypeKey": "pace.zone",
             "description": (
-                "Pace zone for running or swimming (use zoneNumber, or "
+                "Pace/speed target (use zoneNumber, or "
                 "step-level targetValueOne/targetValueTwo in m/s for a "
-                "custom range)"
+                "custom range). Not cycling power; using ID 6 for watts "
+                "makes Garmin devices display a speed target."
             ),
-        },
-        "6 (cycling)": {"workoutTargetTypeKey": "power.between", "description": "Cycling absolute watt range (use targetValueOne=low_watts, targetValueTwo=high_watts). Use this instead of power.zone when targeting specific watts, NOT zone numbers."}
+        }
     },
     "sportType_values": {
         "1": {"sportTypeKey": "running"},
@@ -318,8 +320,46 @@ WORKOUT_STRUCTURE_REFERENCE = {
 }
 
 
+WORKOUT_STRUCTURE_REFERENCE["swimming_fields"] = {
+    "sportType": {"sportTypeId": 4, "sportTypeKey": "swimming"},
+    "poolLength": "Set on workout only; segment-level values are discarded by Garmin.",
+    "poolLengthUnit": {"unitId": 1, "unitKey": "meter", "factor": 100},
+    "distance": "endCondition ID 3 / distance; endConditionValue in meters; preferredEndConditionUnit uses the meter object above.",
+    "lap_rest": {"endCondition": {"conditionTypeId": 1, "conditionTypeKey": "lap.button"}, "endConditionValue": None},
+    **swim_enums.reference(),
+    "garmin_dictionary": ("Every ID/key map (steps, sports, end conditions, targets, strokes, equipment, drill and "
+                          "swim instruction types) is Garmin's own list, snapshot " + garmin_workout_types.SNAPSHOT_DATE +
+                          "; get_workout_types shows the live list and any differences."),
+    "css": ("create_swim_workout css_seconds_per_100m is an absolute pace: 120 becomes pace.zone ID 6 at 0.833333 m/s "
+            "on distance steps that have no target of their own. A step's own targetType is never overwritten."),
+    "step_shorthands": {
+        "pace_seconds_per_100m": "Absolute pace, number or [fast, slow] range; becomes pace.zone speeds.",
+        "css_percent": "Percent of CSS speed (not effort), number or range: 70 at CSS 120 s = 120/0.70 = 171 s/100 m. Needs css_seconds_per_100m.",
+        "css_offset_seconds": "Seconds per 100 m added to CSS, number or range: +5 at CSS 115 s = 120 s/100 m. Needs css_seconds_per_100m.",
+        "watch_css_offset_seconds": ("Seconds per 100 m from the CSS set on the watch (swim.css.offset): "
+                                     "+5 slower, -3 faster. No css_seconds_per_100m needed; follows the watch's CSS."),
+        "apply_css": "false keeps a distance step without the CSS default.",
+        "drill_type": "kick, pull or drill; sets drillType and, unless given, stroke drill (4).",
+        "effort": ("Perceived effort for prescriptions like '@70%': a percentage (60 easy, 70 moderate, 80 hard, "
+                   "85 very hard, 90+ all out) or a name. Writes Garmin's swim.instruction secondary target; "
+                   "no pace alerts, no CSS default."),
+        "stroke": "Name or ID instead of a strokeType block (free, back, breast, fly, drill, any, im, mixed).",
+        "equipment": "Name or ID instead of an equipmentType block (fins, kickboard, paddles, pull_buoy, snorkel).",
+    },
+    "pace_zone_values": "targetValueOne is the slower speed, targetValueTwo the faster, both in m/s.",
+    "estimates": ("Garmin estimated_distance_meters has matched distance + 1 m per second of rest on stored pool workouts; "
+                  "total_distance_m sums distance steps only."),
+}
+
+
 def register_resources(app):
     """Register workout template resources with the MCP server app"""
+
+    @app.resource("workout://templates/swim-pool")
+    async def get_swim_pool_template() -> str:
+        """1000 m pool workout with drills, repetitions, strokes and rests."""
+        from garmin_mcp.swimming import pool_template
+        return json.dumps(pool_template(), indent=2)
 
     @app.resource("workout://templates/simple-run")
     async def get_simple_run_template() -> str:
