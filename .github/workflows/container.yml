@@ -3,7 +3,8 @@ name: Container
 on:
   push:
     branches:
-      - deploy/cycling-power-fix
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,7 +37,7 @@ jobs:
           {
             echo "image=${image}"
             echo "tags<<EOF"
-            echo "${image}:cycling-power-fix"
+            echo "${image}:latest"
             echo "${image}:sha-${short_sha}"
             echo "EOF"
           } >> "${GITHUB_OUTPUT}"
