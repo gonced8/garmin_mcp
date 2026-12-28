@@ -164,3 +164,20 @@ def test_pool_workout_stored_by_garmin_has_no_spurious_warnings():
     workout["workoutSegments"][0]["poolLength"] = None
     codes = {i["code"] for i in analyze_workout(workout)["issues"]}
     assert "SEGMENT_POOL_LENGTH" not in codes
+
+
+@pytest.mark.asyncio
+async def test_create_swim_workout_recovers_after_dropped_connection(monkeypatch):
+    import requests
+    import garmin_mcp.safe_upload as safe_upload
+    monkeypatch.setattr(safe_upload, "CHECK_DELAYS_S", (0, 0))
+    client = Mock()
+    client.upload_workout.side_effect = [requests.exceptions.ConnectionError("Remote end closed connection"),
+                                         {"workoutId": 43, "workoutName": "Swim"}]
+    client.get_workouts.return_value = []
+    workout_builders.configure(client)
+    app = FastMCP("swimming")
+    workout_builders.register_tools(app)
+    result = await invoke(app, "create_swim_workout", {"name": "Swim", "steps": pool_template()["workoutSegments"][0]["workoutSteps"]})
+    assert result["workout_id"] == 43 and result["upload_recovery"]["action"] == "retried"
+    assert client.upload_workout.call_count == 2

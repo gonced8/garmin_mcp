@@ -289,3 +289,103 @@ def estimate_css(activities: list[dict]) -> dict:
         result.update(status="insufficient_data",
                       message=f"No clean continuous freestyle lap of {MIN_CSS_EFFORT_M} m or more was found.")
     return result
+
+
+def _block_key(block, key):
+    return block.get(key) if isinstance(block, dict) else None
+
+
+def describe_target(step: dict) -> dict | None:
+    """The prescribed target of one executable step, or None when it has none."""
+    from garmin_mcp.garmin_workout_types import SWIM_INSTRUCTION_TYPES
+    secondary = _block_key(step.get("secondaryTargetType"), "workoutTargetTypeKey")
+    if secondary == "swim.instruction":
+        value = _num(step.get("secondaryTargetValueOne"))
+        return {"kind": "effort", "effort": SWIM_INSTRUCTION_TYPES.get(int(value)) if value is not None else None}
+    if secondary == "swim.css.offset":
+        return {"kind": "watch_css_offset", "offset_s_per_100m": _num(step.get("secondaryTargetValueOne"))}
+    primary = _block_key(step.get("targetType"), "workoutTargetTypeKey")
+    if primary == "pace.zone":
+        speeds = [s for s in (_num(step.get("targetValueOne")), _num(step.get("targetValueTwo"))) if s and s > 0]
+        if speeds:
+            paces = sorted({round(100.0 / s, 1) for s in speeds})
+            return {"kind": "pace", "pace_s_per_100m": paces, "pace": [format_pace(p) for p in paces]}
+    return None
+
+
+def fit_step_index(workout: dict) -> dict[int, dict]:
+    """Map a lap's wktStepIndex to the workout step it was swum under.
+
+    The watch numbers steps as the FIT file lists them: a repeat comes after
+    its children ("repeat from step N"), not before as in Garmin Connect's
+    JSON. Verified against a real swim on 2026-12-28.
+    """
+    index: dict[int, dict] = {}
+    counter = 0
+
+    def walk(steps):
+        nonlocal counter
+        for step in steps or []:
+            if not isinstance(step, dict):
+                continue
+            if step.get("type") == "RepeatGroupDTO" or step.get("workoutSteps"):
+                walk(step.get("workoutSteps"))
+                counter += 1  # the repeat marker itself
+                continue
+            index[counter] = step
+            counter += 1
+
+    for segment in workout.get("workoutSegments") or []:
+        walk(segment.get("workoutSteps"))
+    return index
+
+
+def attach_prescription(analysis: dict, workout: dict) -> dict:
+    """Add each step's prescription to by_workout_step and swum pace per effort level."""
+    index = fit_step_index(workout)
+    missed = set(analysis.get("summary", {}).get("possible_missed_length_laps") or [])
+    for entry in analysis.get("by_workout_step", []):
+        step = index.get(entry.get("workout_step_index"))
+        if step is None:
+            continue
+        entry["step_type"] = _block_key(step.get("stepType"), "stepTypeKey")
+        if step.get("description"):
+            entry["description"] = step["description"]
+        entry["prescribed"] = describe_target(step)
+    by_effort: dict = {}
+    for lap in analysis.get("laps", []):
+        if lap.get("type") != "swim" or lap.get("lap_number") in missed:
+            continue
+        step = index.get(lap.get("workout_step_index"))
+        target = describe_target(step) if step else None
+        if not target or target["kind"] != "effort" or not target.get("effort"):
+            continue
+        agg = by_effort.setdefault(target["effort"], {"laps": 0, "distance_m": 0.0, "duration_s": 0.0})
+        agg["laps"] += 1
+        agg["distance_m"] += lap.get("distance_m") or 0.0
+        agg["duration_s"] += lap.get("duration_s") or 0.0
+    for agg in by_effort.values():
+        agg["pace_s_per_100m"] = pace_per_100m(agg["distance_m"], agg["duration_s"])
+        agg["pace"] = format_pace(agg["pace_s_per_100m"])
+        agg["duration_s"] = round(agg["duration_s"], 1)
+    analysis["workout_id"] = workout.get("workoutId")
+    analysis["workout_name"] = workout.get("workoutName")
+    if by_effort:
+        analysis["swum_pace_by_effort"] = by_effort
+    return analysis
+
+
+def find_workout_id(activity: object, depth: int = 0) -> int | None:
+    """The structured workout an activity followed, if Garmin recorded it."""
+    if depth > 3 or not isinstance(activity, dict):
+        return None
+    for key in ("associatedWorkoutId", "workoutId"):
+        value = activity.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    for value in activity.values():
+        if isinstance(value, dict):
+            found = find_workout_id(value, depth + 1)
+            if found:
+                return found
+    return None

@@ -63,6 +63,7 @@ src/garmin_mcp/
 ├── nutrition.py                # Nutrition and food logging
 ├── swimming.py                 # Pool swim workout construction
 ├── swim_analysis.py            # Pool swim lap analysis and CSS estimate
+├── safe_upload.py              # Workout upload recovery after dropped connections
 ├── swim_enums.py               # Single stroke/equipment ID map
 ├── tool_annotations.py         # MCP tool behavior annotations
 ├── tool_profiles.py            # Named subsets of registered tools

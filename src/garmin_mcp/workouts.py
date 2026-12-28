@@ -8,6 +8,7 @@ import re
 import sys
 import datetime
 from garmin_mcp.workout_analysis import analyze_workout
+from garmin_mcp.safe_upload import upload_workout_safely
 from garmin_mcp.swim_enums import ENUM_FIELDS, check_css_offset_target, check_enum_block, check_instruction_target
 from garmin_mcp.garmin_workout_types import (
     CONDITION_TYPES, DRILL_TYPES, EQUIPMENT_TYPES, SPORT_TYPES, STEP_TYPES, STROKE_TYPES, SWIM_INSTRUCTION_TYPES,
@@ -1438,7 +1439,7 @@ def register_tools(app):
             _validate_target_type_steps(workout_data)
 
             # Pass dict directly - library handles conversion
-            result = garmin_client.upload_workout(workout_data)
+            result = upload_workout_safely(garmin_client, workout_data)
 
             # Curate the response
             if isinstance(result, dict):
@@ -1448,6 +1449,7 @@ def register_tools(app):
                     "name": result.get('workoutName'),
                     "message": "Workout uploaded successfully",
                     "warnings": warnings or None,
+                    "upload_recovery": result.get("upload_recovery"),
                 }
                 # Remove None values
                 curated = {k: v for k, v in curated.items() if v is not None}
@@ -1502,7 +1504,7 @@ def register_tools(app):
                 _normalize_workout_steps(workout_data, warnings)
                 _validate_end_condition_steps(workout_data)
                 _validate_target_type_steps(workout_data)
-                result = garmin_client.upload_workout(workout_data)
+                result = upload_workout_safely(garmin_client, workout_data)
                 if isinstance(result, dict):
                     entry = {
                         "status": "success",
@@ -1510,6 +1512,7 @@ def register_tools(app):
                         "name": result.get('workoutName'),
                         "message": "Workout uploaded successfully",
                         "warnings": warnings or None,
+                        "upload_recovery": result.get("upload_recovery"),
                     }
                     results.append({k: v for k, v in entry.items() if v is not None})
                 else:
@@ -1920,7 +1923,7 @@ def register_tools(app):
                     _normalize_workout_steps(workout_data)
                     _validate_end_condition_steps(workout_data)
                     _validate_target_type_steps(workout_data)
-                    upload_result = garmin_client.upload_workout(workout_data)
+                    upload_result = upload_workout_safely(garmin_client, workout_data)
                     if not isinstance(upload_result, dict) or upload_result.get('workoutId') is None:
                         results.append({
                             "status": "failed",

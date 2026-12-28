@@ -179,3 +179,61 @@ async def test_estimate_css_tool_filters_pool_swims_and_reports_failures():
     client.get_activities.return_value = []
     result = await _app(client).call_tool("estimate_css", {})
     assert result[0][0].text == "No lap_swimming activities found."
+
+
+def _followed_workout():
+    from garmin_mcp.swimming import build_swim_json, distance_step, repeat, rest_step
+    # FIT numbering: 0 warmup, 1 drill, 2 effort 100, 3 rest, 4 repeat marker, 5 watch CSS, 6 cooldown.
+    return build_swim_json("W", [
+        {**distance_step(200, "warmup"), "description": "Fácil"},
+        repeat(2, [{**distance_step(25, stroke=4), "apply_css": False}, {**distance_step(100), "effort": 70}, rest_step(20)]),
+        {**distance_step(100), "watch_css_offset_seconds": -3},
+        distance_step(100, "cooldown"),
+    ], css_seconds_per_100m=115)
+
+
+def test_fit_step_index_puts_repeat_after_children():
+    from garmin_mcp.swim_analysis import fit_step_index
+    index = fit_step_index(_followed_workout())
+    assert sorted(index) == [0, 1, 2, 3, 5, 6]
+    assert index[0]["stepType"]["stepTypeKey"] == "warmup"
+    assert index[3]["stepType"]["stepTypeKey"] == "rest"
+    assert index[6]["stepType"]["stepTypeKey"] == "cooldown"
+
+
+def test_prescription_and_pace_by_effort():
+    from garmin_mcp.swim_analysis import attach_prescription
+    splits = {"lapDTOs": [swim(1, 200, 110, step=0), swim(2, 25, 130, "DRILL", step=1), swim(3, 100, 106, step=2),
+                          rest(4, 20, step=3), swim(5, 100, 110, step=2), rest(6, 20, step=3),
+                          swim(7, 100, 100, step=5), swim(8, 100, 120, step=6)]}
+    analysis = attach_prescription(analyze_laps(splits), _followed_workout())
+    steps = {s["workout_step_index"]: s for s in analysis["by_workout_step"]}
+    assert steps[0]["description"] == "Fácil" and steps[0]["prescribed"]["kind"] == "pace"
+    assert steps[1]["prescribed"] is None
+    assert steps[2]["prescribed"] == {"kind": "effort", "effort": "moderate"}
+    assert steps[5]["prescribed"] == {"kind": "watch_css_offset", "offset_s_per_100m": -3.0}
+    assert steps[6]["prescribed"]["pace"] == ["1:55/100m"]
+    assert analysis["swum_pace_by_effort"]["moderate"]["pace"] == "1:48/100m"
+    assert analysis["swum_pace_by_effort"]["moderate"]["laps"] == 2
+
+
+def test_find_workout_id():
+    from garmin_mcp.swim_analysis import find_workout_id
+    assert find_workout_id({"metadataDTO": {"associatedWorkoutId": 77}}) == 77
+    assert find_workout_id({"summaryDTO": {"distance": 1}}) is None
+
+
+@pytest.mark.asyncio
+async def test_analyze_swim_activity_attaches_workout():
+    client = Mock()
+    client.get_activity_splits.return_value = {"lapDTOs": [swim(1, 100, 106, step=2), rest(2, 20, step=3)]}
+    client.get_activity.return_value = {"metadataDTO": {"associatedWorkoutId": 9}}
+    client.get_workout_by_id.return_value = _followed_workout()
+    data = json.loads((await _app(client).call_tool("analyze_swim_activity", {"activity_id": 5}))[0][0].text)
+    assert data["by_workout_step"][0]["prescribed"]["effort"] == "moderate"
+    client.get_workout_by_id.assert_called_with(9)
+    client.get_activity.return_value = {}
+    data = json.loads((await _app(client).call_tool("analyze_swim_activity", {"activity_id": 5}))[0][0].text)
+    assert "prescription_note" in data
+    data = json.loads((await _app(client).call_tool("analyze_swim_activity", {"activity_id": 5, "workout_id": 9}))[0][0].text)
+    assert data["swum_pace_by_effort"]["moderate"]["pace"] == "1:46/100m"

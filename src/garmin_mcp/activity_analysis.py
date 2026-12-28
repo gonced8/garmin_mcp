@@ -3069,7 +3069,8 @@ def register_tools(app):
             return f"Error downloading FIT data for activity {activity_id}: {str(e)}"
 
     @app.tool()
-    async def analyze_swim_activity(activity_id: Union[int, str], include_lengths: bool = False) -> str:
+    async def analyze_swim_activity(activity_id: Union[int, str], include_lengths: bool = False,
+                                    workout_id: Optional[int] = None) -> str:
         """Analyse a pool swim lap by lap: pace, strokes per length and SWOLF.
 
         Rest laps are listed with their duration. by_workout_step groups the
@@ -3082,18 +3083,41 @@ def register_tools(app):
         pace or SWOLF. Laps where one length took much longer than the others
         are flagged possible_missed_length.
 
+        When the swim followed a structured workout, each by_workout_step entry
+        also gets that step's prescription (effort, pace or watch-CSS offset)
+        and description, and swum_pace_by_effort gives the pace swum at each
+        effort level, which over several swims relates effort to CSS.
+
         Args:
             activity_id: A lap_swimming activity ID
             include_lengths: Also return each length (default false)
+            workout_id: The workout that was followed; found from the activity
+                when Garmin records it. Give it when the activity does not.
         """
         try:
-            from garmin_mcp.swim_analysis import analyze_laps
+            from garmin_mcp.swim_analysis import analyze_laps, attach_prescription, find_workout_id
             splits = garmin_client.get_activity_splits(int(activity_id))
             if not splits or not splits.get("lapDTOs"):
                 return f"No laps found for activity {activity_id}."
             result = analyze_laps(splits, include_lengths)
             if not result["summary"]["swim_distance_m"]:
                 return f"Activity {activity_id} has no pool lengths; is it a lap_swimming activity?"
+            if workout_id is None and result["by_workout_step"]:
+                try:
+                    workout_id = find_workout_id(garmin_client.get_activity(int(activity_id)))
+                except Exception:
+                    workout_id = None
+            if workout_id is not None:
+                try:
+                    workout = garmin_client.get_workout_by_id(int(workout_id))
+                except Exception as e:
+                    result["prescription_error"] = f"Could not read workout {workout_id}: {e}"
+                else:
+                    if isinstance(workout, dict):
+                        attach_prescription(result, workout)
+            elif result["by_workout_step"]:
+                result["prescription_note"] = ("Garmin did not record which workout was followed; "
+                                               "pass workout_id to compare with the prescription.")
             return json.dumps({"activity_id": int(activity_id), **result}, indent=2)
         except Exception as e:
             return f"Error analysing swim activity: {str(e)}"

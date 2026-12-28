@@ -1473,6 +1473,18 @@ per lap and per workout step. A drill added at the end to make up lengths the
 watch missed counts toward distance but not pace; laps with a likely uncounted
 length are flagged.
 
+When the swim followed a structured workout, each step also shows its
+prescription (effort, pace or watch-CSS offset) and description, and
+`swum_pace_by_effort` gives the pace swum at each effort level. Over several
+swims that relates perceived effort to CSS. The workout is found from the
+activity when Garmin records it; otherwise pass `workout_id`.
+
+Workout uploads survive a dropped connection: if Garmin closes the connection
+before answering, the server looks for a workout with the same name created in
+the last 10 minutes. It returns that workout if found, or uploads once more if
+not, and reports what happened in `upload_recovery`. Read timeouts are not
+retried, because Garmin may still be creating the first copy.
+
 `estimate_css` estimates CSS from the best clean continuous freestyle laps of
 recent swims. With an effort of 300 m or more it fits the critical-speed model;
 otherwise it extrapolates the best 100-200 m effort with Riegel's fatigue law
