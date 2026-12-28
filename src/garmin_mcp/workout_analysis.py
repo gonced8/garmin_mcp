@@ -15,7 +15,7 @@ def analyze_workout(workout, expected_distance_m=None, allow_trailing_rest=False
     end on a rest on purpose.
     """
     totals = dict(total_distance_m=0, total_rest_s=0, total_timed_duration_s=0,
-                  open_ended_step_count=0)
+                  open_ended_step_count=0, total_reps=0)
     issues = []
     duration = 0
     time_rest = [0]  # rest with a time end condition, the part Garmin adds to its distance estimate
@@ -63,7 +63,7 @@ def analyze_workout(workout, expected_distance_m=None, allow_trailing_rest=False
             issues.extend(check_instruction_target(step, p))
             issues.extend(check_css_offset_target(step, p))
             condition = block(step.get("endCondition"))
-            key = condition.get("conditionTypeKey") or {1: "lap.button", 2: "time", 3: "distance", 8: "fixed.rest"}.get(condition.get("conditionTypeId"))
+            key = condition.get("conditionTypeKey") or {1: "lap.button", 2: "time", 3: "distance", 8: "fixed.rest", 10: "reps"}.get(condition.get("conditionTypeId"))
             rest = block(step.get("stepType")).get("stepTypeId") == 5 or block(step.get("stepType")).get("stepTypeKey") == "rest"
             if key in ("time", "fixed.rest", "distance"):
                 value = number(step.get("endConditionValue"), p + ".endConditionValue")
@@ -87,6 +87,12 @@ def analyze_workout(workout, expected_distance_m=None, allow_trailing_rest=False
                         duration += value * multiplier / ((a + b) / 2)
                     else:
                         duration_complete = False
+            elif key == "reps":
+                # A rep count is a defined end, not an open one; its time is unknown.
+                value = number(step.get("endConditionValue"), p + ".endConditionValue")
+                if value is not None:
+                    totals["total_reps"] += value * multiplier
+                duration_complete = distance_complete = False
             else:
                 totals["open_ended_step_count"] += multiplier
                 duration_complete = False
