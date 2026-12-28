@@ -71,6 +71,10 @@ def _exercise_step(ex: Dict[str, Any], where: str) -> dict:
     if per_side:
         summary += " per side"
 
+    if name:
+        # Catalog queries are often lowercase ("goblet squat"); the watch shows
+        # this text, so start it with a capital and leave the rest as typed.
+        name = name[:1].upper() + name[1:]
     label = description or name or (identifier.replace("_", " ").capitalize() if identifier else None)
     if not label:
         raise ValueError(f"{where}: give exercise_name, name or description")
