@@ -73,7 +73,7 @@ def test_single_round_block_is_flat():
     steps = w["workoutSegments"][0]["workoutSteps"]
     assert [s["type"] for s in steps] == ["ExecutableStepDTO"] * 3
     assert steps[1]["stepType"]["stepTypeKey"] == "rest"
-    assert steps[2]["description"] == "dead hang: 20 s"
+    assert steps[2]["description"] == "Dead hang: 20 s"
     assert "category" not in steps[2] and "exerciseName" not in steps[2]
 
 
@@ -111,3 +111,15 @@ def test_lint_counts_reps_and_not_open_ended():
     assert totals["total_reps"] == 10 + 3 * 25
     assert totals["total_rest_s"] == 2 * 45 + 3 * 60
     assert totals["computed_duration_s"] is None
+
+
+def test_name_label_starts_with_capital_and_description_is_kept_as_typed():
+    w = _session(warmup_seconds=None, cooldown_seconds=None, blocks=[{"exercises": [
+        {"name": "goblet squat", "reps": 10},
+        {"name": "RDL with kettlebell", "reps": 8},
+        {"name": "goblet squat", "reps": 10, "description": "agachamento à cadeira"},
+    ]}])
+    steps = w["workoutSegments"][0]["workoutSteps"]
+    assert [s["description"] for s in steps] == [
+        "Goblet squat: 10 reps", "RDL with kettlebell: 8 reps", "agachamento à cadeira",
+    ]
