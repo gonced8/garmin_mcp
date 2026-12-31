@@ -301,12 +301,41 @@ def _fix_repeat_group_step(step: dict) -> None:
         _fix_repeat_group_step(nested)
 
 
-def _validate_enum_blocks(step: dict, path: str, warnings: Optional[list] = None) -> None:
-    """Reject unknown properties in controlled enum blocks, not entire Garmin DTOs.
+def _warn(warnings: Optional[list], message: str) -> None:
+    if warnings is not None and message not in warnings:
+        warnings.append(message)
 
-    strokeType/equipmentType use the shared map in swim_enums: a contradicting
-    key raises, a missing key is filled in, an unknown ID adds a warning.
+
+def _validate_enum_blocks(step: dict, path: str, warnings: Optional[list] = None) -> None:
+    """Check the controlled enum blocks of one step against Garmin's dictionary.
+
+    In every block (stepType, endCondition, targetType, secondaryTargetType,
+    strokeType, equipmentType, drillType) a key that contradicts a known ID
+    raises; a missing or null key is filled in from a known ID; an unknown ID
+    and an unknown property add a warning and are sent unchanged, so blocks
+    read back from Garmin (for example endConditionZone) still upload.
     """
+    canonical = {
+        "stepType": ("stepTypeId", "stepTypeKey", STEP_TYPES),
+        "endCondition": ("conditionTypeId", "conditionTypeKey", END_CONDITION_TYPE_KEYS),
+        "targetType": ("workoutTargetTypeId", "workoutTargetTypeKey", TARGET_TYPES),
+        "secondaryTargetType": ("workoutTargetTypeId", "workoutTargetTypeKey", TARGET_TYPES),
+    }
+    for field, (id_field, key_field, known) in canonical.items():
+        block = step.get(field)
+        if not isinstance(block, dict):
+            continue
+        ident = block.get(id_field)
+        if isinstance(ident, str) and ident.strip().isdigit():
+            ident = int(ident)
+        if key_field in block and block[key_field] is None:
+            del block[key_field]
+        if isinstance(ident, int) and not isinstance(ident, bool):
+            if ident in known and known[ident] is not None and key_field not in block:
+                block[key_field] = known[ident]
+            elif ident not in known and block.get(key_field) not in set(known.values()):
+                _warn(warnings, f"{path}.{field}: {id_field} {ident} is not in Garmin's dictionary snapshot; "
+                                "sent unchanged")
     mappings = {
         "stepType": ("stepTypeId", "stepTypeKey", STEP_TYPES),
         "strokeType": ("strokeTypeId", "strokeTypeKey", STROKE_TYPES),
@@ -346,7 +375,7 @@ def _validate_enum_blocks(step: dict, path: str, warnings: Optional[list] = None
                 raise ValueError(f"{path}.{field} mismatch: {key!r} requires {reverse[key]}")
         unknown = set(value) - allowed
         if unknown:
-            raise ValueError(f"{path}.{field}: unknown properties {sorted(unknown)}")
+            _warn(warnings, f"{path}.{field}: properties {sorted(unknown)} are not checked; sent unchanged")
     for found in check_instruction_target(step, path) + check_css_offset_target(step, path):
         if found["severity"] == "error":
             raise ValueError(f"{found['path']}: {found['message']}")
@@ -1957,9 +1986,10 @@ def register_tools(app):
             try:
                 workout_name = None
 
+                entry_warnings: list = []
                 if workout_data is not None:
                     # Upload the workout first, then use the returned ID to schedule
-                    _normalize_workout_steps(workout_data)
+                    _normalize_workout_steps(workout_data, entry_warnings)
                     _validate_end_condition_steps(workout_data)
                     _validate_target_type_steps(workout_data)
                     upload_result = upload_workout_safely(garmin_client, workout_data)
@@ -1993,6 +2023,8 @@ def register_tools(app):
                     }
                     if workout_name:
                         entry["workout_name"] = workout_name
+                    if entry_warnings:
+                        entry["warnings"] = entry_warnings
                     results.append(entry)
                     continue
 
@@ -2013,6 +2045,8 @@ def register_tools(app):
                         entry["warning"] = check_warning
                     if workout_name:
                         entry["workout_name"] = workout_name
+                    if entry_warnings:
+                        entry["warnings"] = entry_warnings
                     results.append(entry)
                 else:
                     results.append({
@@ -2219,21 +2253,22 @@ def register_tools(app):
                     f"workout_data is workout {data_id}, not {workout_id}; "
                     "use copy_workout to make a new workout from it"
                 )
-            _normalize_workout_steps(workout_data)
+            warnings: list = []
+            _normalize_workout_steps(workout_data, warnings)
             _validate_end_condition_steps(workout_data)
             _validate_target_type_steps(workout_data)
             _validate_repeat_iterations(workout_data)
             tracker.sending()
             garmin_client.update_workout(workout_id, workout_data)
             tracker.committed()
-            return json.dumps(
-                {
-                    "status": "success",
-                    "workout_id": workout_id,
-                    "name": workout_data.get("workoutName"),
-                },
-                indent=2,
-            )
+            result = {
+                "status": "success",
+                "workout_id": workout_id,
+                "name": workout_data.get("workoutName"),
+            }
+            if warnings:
+                result["warnings"] = warnings
+            return json.dumps(result, indent=2)
         except Exception as e:
             return tracker.error(e)
 
