@@ -447,8 +447,13 @@ warmup and cooldown.
   resistance.
 - `resolve_exercises` (default `true`) checks every exercise against Garmin's catalog before
   anything is uploaded. A `category` + `exercise_name` pair must be a valid catalog pair; a
-  `name` alone (in English) is matched. If any exercise is ambiguous, nothing is uploaded and
-  the candidates are returned with their `blocks[i].exercises[j]` path.
+  `name` alone (in English) is matched. A name whose only exact match needs equipment the name
+  does not mention (`front squat` is only `SANDBAG/FRONT_SQUAT`, `dip` only `SUSPENSION/DIP`)
+  counts as ambiguous. If any exercise is ambiguous or not found, nothing is uploaded and the
+  closest candidates are returned with their `blocks[i].exercises[j]` path. On success,
+  `exercises` lists the category and exercise each step was resolved to.
+- `as_text: true` sends an exercise the catalog does not have (e.g. `bird dog`) as a step with
+  only its text, skipping the catalog check for that exercise.
 
 ```json
 {
