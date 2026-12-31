@@ -3156,10 +3156,13 @@ def register_tools(app):
     async def estimate_css(num_activities: int = 10) -> str:
         """Estimate critical swim speed (CSS) from recent pool swims.
 
-        Uses clean continuous freestyle laps of 100 m or more (no drills,
-        mixed strokes, distance corrections or possible missed lengths):
+        Uses clean continuous freestyle laps of 100 m (or 100 yd) or more (no
+        drills, mixed strokes, distance corrections, possible missed lengths, or
+        steps of the followed workout swum with fins, pull buoy or paddles):
         - critical_speed_fit (preferred): distance = CS * time + D' over the
-          best effort at each distance; needs one effort of 300 m or more.
+          best effort at each distance; needs one effort of 300 m or more, and
+          only uses efforts that were about equally hard (an easy long swim next
+          to hard short ones is left out, and a D' outside 0-60 m is rejected).
         - riegel_extrapolation otherwise: from the best effort (150 m+ preferred)
           predicts 200 m and 400 m times with Riegel's fatigue law (exponent
           1.05, range 1.03-1.08) and applies CSS = (T400 - T200) / 2. Works with
@@ -3182,18 +3185,48 @@ def register_tools(app):
                     if str((a.get("activityType") or {}).get("typeKey", "")) == "lap_swimming"][:num_activities]
             if not pool:
                 return "No lap_swimming activities found."
-            inputs, failed = [], []
+            from garmin_mcp.swim_analysis import equipment_step_indexes, find_workout_id
+
+            def rate_limited(error):
+                text = str(error)
+                return getattr(error, "status_code", None) == 429 or "429" in text or "Too Many Requests" in text
+
+            inputs, failed, workouts = [], [], {}
+            stopped = None
             for activity in pool:
                 activity_id = activity.get("activityId")
                 try:
-                    inputs.append({"activity_id": activity_id,
-                                   "date": (activity.get("startTimeLocal") or "")[:10],
-                                   "splits": garmin_client.get_activity_splits(activity_id)})
+                    splits = garmin_client.get_activity_splits(activity_id)
                 except Exception as e:
                     failed.append({"activity_id": activity_id, "error": str(e)})
-            result = _estimate(inputs)
+                    if rate_limited(e):
+                        stopped = "Garmin's rate limit (HTTP 429) was hit; the remaining activities were not read."
+                        break
+                    continue
+                entry = {"activity_id": activity_id, "date": (activity.get("startTimeLocal") or "")[:10],
+                         "splits": splits}
+                if any(lap.get("wktStepIndex") is not None for lap in (splits or {}).get("lapDTOs") or []):
+                    try:
+                        workout_id = find_workout_id(activity) or find_workout_id(garmin_client.get_activity(activity_id))
+                        if workout_id and workout_id not in workouts:
+                            workouts[workout_id] = garmin_client.get_workout_by_id(workout_id)
+                        if workout_id and isinstance(workouts.get(workout_id), dict):
+                            entry["exclude_steps"] = equipment_step_indexes(workouts[workout_id])
+                    except Exception as e:
+                        entry["workout_error"] = str(e)
+                inputs.append(entry)
+            if not inputs and failed:
+                return json.dumps({"status": "fetch_failed",
+                                   "message": stopped or "Could not read the laps of any recent pool swim.",
+                                   "failed_activities": failed}, indent=2)
+            result = _estimate([{k: v for k, v in x.items() if k != "workout_error"} for x in inputs])
             if failed:
                 result["failed_activities"] = failed
+            if stopped:
+                result["stopped_early"] = stopped
+            unchecked = [x["activity_id"] for x in inputs if x.get("workout_error")]
+            if unchecked:
+                result["equipment_unchecked_activities"] = unchecked
             return json.dumps(result, indent=2)
         except Exception as e:
             return f"Error estimating CSS: {str(e)}"
